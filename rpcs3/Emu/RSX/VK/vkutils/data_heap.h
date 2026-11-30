@@ -99,9 +99,11 @@ namespace vk
 				return { *heap, m_cached_buffer_range.start, m_cached_buffer_range.length() };
 			}
 
-			// We have a partition straddler. Invalidate caching and return exact range.
+			// We have a partition straddler. Invalidate caching and return a 256-byte-aligned range (satisfies NVIDIA minUniformBufferOffsetAlignment).
 			m_cached_buffer_range = {};
-			return { *heap, offset, range };
+			const u64 aligned_offset = offset & ~255ull;
+			const u64 aligned_range = (offset - aligned_offset) + range;
+			return { *heap, aligned_offset, aligned_range };
 		}
 
 		// Properties

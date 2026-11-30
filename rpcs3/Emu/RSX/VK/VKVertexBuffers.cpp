@@ -330,13 +330,31 @@ vk::vertex_upload_info VKGSRender::upload_vertex_data()
 			vk::get_resource_manager()->dispose(m_volatile_attribute_storage);
 		}
 
-		m_vertex_env_buffer_info = { *m_vertex_env_ring_info.heap, 0, VK_WHOLE_SIZE };
-		m_vertex_constants_buffer_info = { *m_transform_constants_ring_info.heap, 0, VK_WHOLE_SIZE };
-		m_fragment_env_buffer_info = { *m_fragment_env_ring_info.heap, 0, VK_WHOLE_SIZE };
-		m_fragment_texture_params_buffer_info = { *m_fragment_texture_params_ring_info.heap, 0, VK_WHOLE_SIZE };
-		m_raster_env_buffer_info = { *m_raster_env_ring_info.heap, 0, VK_WHOLE_SIZE };
-		m_vertex_layout_stream_info = { *m_vertex_layout_ring_info.heap, 0, VK_WHOLE_SIZE };
-		m_fragment_constants_buffer_info = { *m_fragment_constants_ring_info.heap, 0, VK_WHOLE_SIZE };
+		const u64 max_ubo_range = m_device->gpu().get_limits().maxUniformBufferRange;
+		auto refresh_ubo_if_grown = [max_ubo_range](VkDescriptorBufferInfoEx& info, const vk::data_heap& ring)
+		{
+			if (info.buffer != ring.heap->value)
+			{
+				const u64 range = (max_ubo_range > ring.size()) ? VK_WHOLE_SIZE : std::min<u64>(ring.size(), max_ubo_range);
+				info = { *ring.heap, 0, range };
+			}
+		};
+
+		refresh_ubo_if_grown(m_vertex_env_buffer_info, m_vertex_env_ring_info);
+		refresh_ubo_if_grown(m_vertex_constants_buffer_info, m_transform_constants_ring_info);
+		refresh_ubo_if_grown(m_fragment_env_buffer_info, m_fragment_env_ring_info);
+		refresh_ubo_if_grown(m_fragment_texture_params_buffer_info, m_fragment_texture_params_ring_info);
+		refresh_ubo_if_grown(m_fragment_constants_buffer_info, m_fragment_constants_ring_info);
+
+		if (m_raster_env_buffer_info.buffer != m_raster_env_ring_info.heap->value)
+		{
+			m_raster_env_buffer_info = { *m_raster_env_ring_info.heap, 0, VK_WHOLE_SIZE };
+		}
+
+		if (m_vertex_layout_stream_info.buffer != m_vertex_layout_ring_info.heap->value)
+		{
+			m_vertex_layout_stream_info = { *m_vertex_layout_ring_info.heap, 0, VK_WHOLE_SIZE };
+		}
 
 		vk::clear_status_interrupt(vk::heap_changed);
 	}

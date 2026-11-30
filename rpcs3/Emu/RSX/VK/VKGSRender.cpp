@@ -2395,11 +2395,11 @@ void VKGSRender::patch_transform_constants(rsx::context* /*ctx*/, u32 index, u32
 	}
 
 	// Buffer updates mid-pass violate the spec and destroy performance on NVIDIA
+	usz mem_offset = 0;
 	auto allocate_mem = [&](usz size) -> std::pair<void*, usz>
 	{
-		const usz alignment = m_device->gpu().get_limits().minStorageBufferOffsetAlignment;
-		m_xform_constants_dynamic_offset = m_transform_constants_ring_info.alloc<1>(utils::align(size, alignment));
-		return std::make_pair(m_transform_constants_ring_info.map(m_xform_constants_dynamic_offset, size), size);
+		mem_offset = m_transform_constants_allocator->alloc_bytes(size);
+		return std::make_pair(m_transform_constants_ring_info.map(mem_offset, size), size);
 	};
 
 	rsx::io_buffer iobuf(allocate_mem);
@@ -2408,6 +2408,16 @@ void VKGSRender::patch_transform_constants(rsx::context* /*ctx*/, u32 index, u32
 	if (!iobuf.empty())
 	{
 		m_transform_constants_ring_info.unmap();
+		m_xform_constants_dynamic_offset = mem_offset;
+
+		const auto& gpu_limits = m_device->gpu().get_limits();
+		m_vertex_constants_buffer_info = m_transform_constants_ring_info.window<16>(m_xform_constants_dynamic_offset, iobuf.size(), gpu_limits.maxUniformBufferRange);
+		m_xform_constants_dynamic_offset -= m_vertex_constants_buffer_info.offset;
+
+		if (m_vs_binding_table && m_vs_binding_table->cbuf_location != umax)
+		{
+			m_program->bind_uniform(m_vertex_constants_buffer_info, vk::glsl::binding_set_index_vertex, m_vs_binding_table->cbuf_location);
+		}
 	}
 }
 
