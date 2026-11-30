@@ -31,7 +31,6 @@
 #endif
 
 #include "Emu/NP/np_handler.h"
-#include "Emu/NP/np_helpers.h"
 #include "Emu/Cell/Modules/cellNetCtl.h"
 #include "Emu/NP/np_helpers.h"
 #include "Emu/Cell/timers.hpp"
@@ -2412,17 +2411,100 @@ error_code sys_net_bnet_ioctl(ppu_thread& ppu, s32 arg1, u32 arg2, vm::ptr<void>
 	default: break;
 	}
 
-	// UDPP2P ioctls (lv2 4.93 FUN_00160c80): 0x800250cf sets the P2P alias port (u16) and
-	// 0xc00250d0 reads it; 0x802450cb adds and 0x802450cc removes a keyed peer context (port @+2,
-	// IPv4 @+4, 16-byte key @+0x10) that kinds 4-6 need. Only the alias and the peer are logged.
-	if ((arg2 & 0xff00) == 0x5000 && arg3)
+	// UDPP2P ioctls (lv2 4.93 FUN_00160c80, group 'P'): alias port, global key, refcounted keyed
+	// peer contexts and test parameters. Never log raw keys.
+	if ((arg2 & 0xff00) == 0x5000)
 	{
-		const auto p = vm::_ptr<const u8>(arg3.addr());
-		if (arg2 == 0x800250cf)
-			sys_net.warning("[UDPP2P] ioctl(%d): set alias port %d (not implemented)", arg1, read_from_ptr_unsafe<be_t<u16>>(p));
-		else if (arg2 == 0x802450cb || arg2 == 0x802450cc)
-			sys_net.warning("[UDPP2P] ioctl(%d): %s keyed peer %s:%d (not implemented)", arg1, arg2 == 0x802450cb ? "add" : "remove",
-				np::ip_to_string(read_from_ptr_unsafe<u32>(p, 4)), read_from_ptr_unsafe<be_t<u16>>(p, 2));
+		auto& p2p_state = g_fxo->get<p2p_context>().udpp2p_state;
+		switch (arg2)
+		{
+		case udpp2p::ioctl_flush_peers:
+		{
+			p2p_state.flush_peers();
+			sys_net.notice("[UDPP2P] ioctl(%d): flush keyed peers", arg1);
+			return CELL_OK;
+		}
+		case udpp2p::ioctl_set_global_key:
+		{
+			const u8* const p = net_guest_buf(arg3.addr(), 0x24, vm::page_readable);
+			if (!p)
+				return -SYS_NET_EFAULT;
+			p2p_state.set_global_key(p + 0x10);
+			sys_net.notice("[UDPP2P] ioctl(%d): set global key", arg1);
+			return CELL_OK;
+		}
+		case udpp2p::ioctl_get_global_key:
+		{
+			u8* const p = net_guest_buf(arg3.addr(), 0x24, vm::page_writable);
+			if (!p)
+				return -SYS_NET_EFAULT;
+			p2p_state.get_global_key(p + 0x10);
+			return CELL_OK;
+		}
+		case udpp2p::ioctl_add_peer_key:
+		{
+			const u8* const p = net_guest_buf(arg3.addr(), 0x24, vm::page_readable);
+			if (!p)
+				return -SYS_NET_EFAULT;
+			const u16 peer_port  = read_from_ptr_unsafe<be_t<u16>>(p, 2);
+			const u32 peer_ip    = read_from_ptr_unsafe<u32>(p, 4);
+			const u16 peer_alias = read_from_ptr_unsafe<be_t<u16>>(p, 0x20);
+			p2p_state.add_peer(peer_ip, peer_port, peer_alias, p + 0x10);
+			sys_net.notice("[UDPP2P] ioctl(%d): add keyed peer %s:%d (alias=%d)", arg1, np::ip_to_string(peer_ip), peer_port, peer_alias);
+			return CELL_OK;
+		}
+		case udpp2p::ioctl_remove_peer_key:
+		{
+			const u8* const p = net_guest_buf(arg3.addr(), 0x24, vm::page_readable);
+			if (!p)
+				return -SYS_NET_EFAULT;
+			const u16 peer_port = read_from_ptr_unsafe<be_t<u16>>(p, 2);
+			const u32 peer_ip   = read_from_ptr_unsafe<u32>(p, 4);
+			if (!p2p_state.remove_peer(peer_ip, peer_port, p + 0x10))
+			{
+				sys_net.notice("[UDPP2P] ioctl(%d): remove keyed peer %s:%d (ENOENT)", arg1, np::ip_to_string(peer_ip), peer_port);
+				return -SYS_NET_ENOENT;
+			}
+			sys_net.notice("[UDPP2P] ioctl(%d): remove keyed peer %s:%d", arg1, np::ip_to_string(peer_ip), peer_port);
+			return CELL_OK;
+		}
+		case udpp2p::ioctl_set_test_param:
+		{
+			const u8* const p = net_guest_buf(arg3.addr(), 0x10, vm::page_readable);
+			if (!p)
+				return -SYS_NET_EFAULT;
+			p2p_state.set_test_param(p);
+			return CELL_OK;
+		}
+		case udpp2p::ioctl_get_test_param:
+		{
+			u8* const p = net_guest_buf(arg3.addr(), 0x10, vm::page_writable);
+			if (!p)
+				return -SYS_NET_EFAULT;
+			p2p_state.get_test_param(p);
+			return CELL_OK;
+		}
+		case udpp2p::ioctl_set_alias_port:
+		{
+			const u8* const p = net_guest_buf(arg3.addr(), 2, vm::page_readable);
+			if (!p)
+				return -SYS_NET_EFAULT;
+			const u16 alias = read_from_ptr_unsafe<be_t<u16>>(p);
+			p2p_state.set_alias_port(alias);
+			sys_net.notice("[UDPP2P] ioctl(%d): set alias port %d", arg1, alias);
+			return CELL_OK;
+		}
+		case udpp2p::ioctl_get_alias_port:
+		{
+			u8* const p = net_guest_buf(arg3.addr(), 2, vm::page_writable);
+			if (!p)
+				return -SYS_NET_EFAULT;
+			const be_t<u16> alias = p2p_state.get_alias_port();
+			std::memcpy(p, &alias, 2);
+			return CELL_OK;
+		}
+		default: break;
+		}
 	}
 
 	sys_net.todo("sys_net_bnet_ioctl(%d, 0x%x, *0x%x)", arg1, arg2, arg3);

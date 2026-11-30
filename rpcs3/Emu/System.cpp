@@ -1898,13 +1898,13 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
 			if (pier::is_native_game_child())
 			{
 				auto libs = g_cfg.core.libraries_control.get_set();
-				for (std::string lib : {"libsysutil.sprx", "libsysutil_np.sprx", "libsysutil_np2.sprx", "libnetctl.sprx"})
+				for (std::string lib : {"libsysutil.sprx", "libsysutil_np.sprx", "libsysutil_np2.sprx", "libnetctl.sprx", "libnet.sprx", "librudp.sprx"})
 				{
 					libs.erase(lib + ":hle");
 					libs.emplace(lib + ":lle");
 				}
 				g_cfg.core.libraries_control.set_set(std::move(libs));
-				sys_log.warning("Native game child: firmware sysutil/NP/netctl libraries (LLE)");
+				sys_log.warning("Native game child: firmware sysutil/NP/netctl/net/rudp libraries (LLE)");
 			}
 #endif
 

@@ -14,30 +14,18 @@ LOG_CHANNEL(sys_net);
 
 namespace
 {
-	// Loopback relay between VSH and a native game child: "PIRL", peer IPv4, peer port (both
-	// network order), then the datagram. Child -> VSH: send it to the peer from VSH's port.
-	// VSH -> child: it arrived from the peer for a vport bound in the child.
-	constexpr std::array<u8, 4> relay_magic{'P', 'I', 'R', 'L'};
-	constexpr usz relay_header_size = 4 + 4 + 2;
-
 	// Set in a native game child whose P2P port is VSH's (written once, before s_relay_port).
 	atomic_t<u16> s_relay_port = 0;
 	::sockaddr_in s_vsh_relay_addr{};
 
-	std::vector<u8> relay_wrap(u32 ip_be, u16 port_be, const u8* data, usz size)
+	bool is_local_relay(const ::sockaddr_storage& addr, u32 local_bind_ip)
 	{
-		std::vector<u8> out(relay_header_size + size);
-		std::memcpy(out.data(), relay_magic.data(), relay_magic.size());
-		std::memcpy(out.data() + 4, &ip_be, 4);
-		std::memcpy(out.data() + 8, &port_be, 2);
-		if (size)
-			std::memcpy(out.data() + relay_header_size, data, size);
-		return out;
-	}
-
-	bool is_loopback(const ::sockaddr_storage& addr)
-	{
-		return addr.ss_family == AF_INET && (std::bit_cast<be_t<u32>>(reinterpret_cast<const ::sockaddr_in&>(addr).sin_addr.s_addr) >> 24) == 127;
+		if (addr.ss_family != AF_INET)
+			return false;
+		const u32 ip = reinterpret_cast<const ::sockaddr_in&>(addr).sin_addr.s_addr;
+		if ((std::bit_cast<be_t<u32>>(ip) >> 24) == 127)
+			return true;
+		return local_bind_ip != 0 && ip == local_bind_ip;
 	}
 } // namespace
 
@@ -47,9 +35,9 @@ namespace udpp2p
 	{
 		if (port && s_relay_port == port)
 		{
-			const auto wrapped = relay_wrap(dst.sin_addr.s_addr, dst.sin_port, packet.data(), packet.size());
+			const auto wrapped = udpp2p::relay_wrap(dst.sin_addr.s_addr, dst.sin_port, packet.data(), packet.size());
 			const s32 res = np::sendto_possibly_ipv6(s, reinterpret_cast<const char*>(wrapped.data()), ::size32(wrapped), &s_vsh_relay_addr, native_flags);
-			return res < 0 ? res : std::max<s32>(res - static_cast<s32>(relay_header_size), 0);
+			return res < 0 ? res : std::max<s32>(res - static_cast<s32>(udpp2p::relay_header_size), 0);
 		}
 
 		return np::sendto_possibly_ipv6(s, reinterpret_cast<const char*>(packet.data()), ::size32(packet), &dst, native_flags);
@@ -125,12 +113,13 @@ nt_p2p_port::nt_p2p_port(u16 port)
 	else
 	{
 		::sockaddr_in p2p_ipv4_addr{.sin_family = AF_INET, .sin_port = be_port};
-		const u32 bind_ip = nph.get_bind_ip();
+		bind_ip = nph.get_bind_ip();
 		p2p_ipv4_addr.sin_addr.s_addr = bind_ip;
 
 		if (ret_bind = ::bind(p2p_socket, reinterpret_cast<const sockaddr*>(&p2p_ipv4_addr), sizeof(p2p_ipv4_addr)); ret_bind == -1 && bind_ip)
 		{
 			sys_net.error("Failed to bind to %s:%d, falling back to 0.0.0.0:%d", np::ip_to_string(bind_ip), port, port);
+			bind_ip = 0;
 			p2p_ipv4_addr.sin_addr.s_addr = 0;
 			ret_bind = ::bind(p2p_socket, reinterpret_cast<const sockaddr*>(&p2p_ipv4_addr), sizeof(p2p_ipv4_addr));
 		}
@@ -163,12 +152,13 @@ nt_p2p_port::nt_p2p_port(u16 port)
 				sys_net.warning("P2P port %d is VSH's on this host; this game child relays through it from host port %d", port, std::bit_cast<be_t<u16>>(host_port).value());
 
 				const u32 vsh_ip = nph.get_bind_ip();
+				bind_ip = vsh_ip;
 				s_vsh_relay_addr = {.sin_family = AF_INET, .sin_port = be_port};
 				s_vsh_relay_addr.sin_addr.s_addr = vsh_ip ? vsh_ip : std::bit_cast<u32>(be_t<u32>{0x7f000001});
 				s_relay_port = port;
 
 				// Announce this child, so VSH forwards what arrives for the vports bound here.
-				const auto hello = relay_wrap(0, 0, nullptr, 0);
+				const auto hello = udpp2p::relay_wrap(0, 0, nullptr, 0);
 				np::sendto_possibly_ipv6(p2p_socket, reinterpret_cast<const char*>(hello.data()), ::size32(hello), &s_vsh_relay_addr, 0);
 				return;
 			}
@@ -318,27 +308,29 @@ bool nt_p2p_port::recv_data()
 	usz size = recv_res;
 	bool relayed = false;
 
-	if (size >= relay_header_size && is_loopback(native_addr) && std::memcmp(data, relay_magic.data(), relay_magic.size()) == 0)
+	if (is_local_relay(native_addr, bind_ip))
 	{
-		::sockaddr_in peer{.sin_family = AF_INET};
-		std::memcpy(&peer.sin_addr.s_addr, data + 4, 4);
-		std::memcpy(&peer.sin_port, data + 8, 2);
-		data += relay_header_size;
-		size -= relay_header_size;
-
-		if (s_relay_port != port)
+		if (const auto relay = udpp2p::relay_parse(data, size))
 		{
-			// VSH side: the game child sends this datagram from the console's port.
-			child_relay = native_addr;
-			if (peer.sin_port && size && np::sendto_possibly_ipv6(p2p_socket, reinterpret_cast<const char*>(data), static_cast<u32>(size), &peer, 0) == -1)
-				sys_net.error("[UDPP2P] Relaying a game child's datagram to %s:%d failed: %d", np::ip_to_string(peer.sin_addr.s_addr), std::bit_cast<be_t<u16>>(peer.sin_port).value(), get_last_error(false));
-			return true;
-		}
+			::sockaddr_in peer{.sin_family = AF_INET, .sin_port = relay->port_be};
+			peer.sin_addr.s_addr = relay->ip_be;
+			data += udpp2p::relay_header_size;
+			size -= udpp2p::relay_header_size;
 
-		// Game child side: VSH received it from `peer` for a vport bound here.
-		native_addr = {};
-		std::memcpy(&native_addr, &peer, sizeof(peer));
-		relayed = true;
+			if (s_relay_port != port)
+			{
+				// VSH side: the game child sends this datagram from the console's port.
+				child_relay = native_addr;
+				if (peer.sin_port && size && np::sendto_possibly_ipv6(p2p_socket, reinterpret_cast<const char*>(data), static_cast<u32>(size), &peer, 0) == -1)
+					sys_net.error("[UDPP2P] Relaying a game child's datagram to %s:%d failed: %d", np::ip_to_string(peer.sin_addr.s_addr), std::bit_cast<be_t<u16>>(peer.sin_port).value(), get_last_error(false));
+				return true;
+			}
+
+			// Game child side: VSH received it from `peer` for a vport bound here.
+			native_addr = {};
+			std::memcpy(&native_addr, &peer, sizeof(peer));
+			relayed = true;
+		}
 	}
 
 	if (const auto hdr = udpp2p::parse(data, size))
@@ -356,7 +348,7 @@ bool nt_p2p_port::recv_data()
 
 		if (child_relay && !relayed)
 		{
-			const auto wrapped = relay_wrap(from.sin_addr.s_addr, from.sin_port, data, size);
+			const auto wrapped = udpp2p::relay_wrap(from.sin_addr.s_addr, from.sin_port, data, size);
 			np::sendto_possibly_ipv6(p2p_socket, reinterpret_cast<const char*>(wrapped.data()), ::size32(wrapped), reinterpret_cast<const ::sockaddr_in*>(&*child_relay), 0);
 			return true;
 		}
