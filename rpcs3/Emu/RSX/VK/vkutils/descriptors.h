@@ -96,7 +96,7 @@ namespace vk
 	class descriptor_set
 	{
 		static constexpr size_t max_cache_size = 16384;
-		static constexpr size_t max_overflow_size = 64;
+		static constexpr size_t max_overflow_size = 128;
 		static constexpr size_t m_pool_size = max_cache_size + max_overflow_size;
 
 		void init(VkDescriptorSet new_set);

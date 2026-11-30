@@ -247,9 +247,14 @@ void VKGSRender::frame_context_cleanup(vk::frame_context_t *ctx)
 	ensure(ctx->swap_command_buffer);
 
 	// Perform hard swap here
-	if (ctx->swap_command_buffer->wait(FRAME_PRESENT_TIMEOUT) != VK_SUCCESS)
+	if (const auto status = ctx->swap_command_buffer->wait(FRAME_PRESENT_TIMEOUT); status != VK_SUCCESS)
 	{
-		// Lost surface/device, release swapchain
+		if (status == VK_ERROR_DEVICE_LOST)
+		{
+			vk::die_with_error(status);
+		}
+
+		// Lost surface, release swapchain
 		swapchain_unavailable = true;
 	}
 

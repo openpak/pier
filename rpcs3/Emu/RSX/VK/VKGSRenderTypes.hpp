@@ -90,7 +90,9 @@ namespace vk
 				return false;
 			}
 
-			if (vkGetFenceStatus(pool->get_owner(), m_submit_fence->handle) == VK_SUCCESS)
+			switch (const auto status = vkGetFenceStatus(pool->get_owner(), m_submit_fence->handle))
+			{
+			case VK_SUCCESS:
 			{
 				lock.upgrade();
 
@@ -102,6 +104,13 @@ namespace vk
 					is_pending = false;
 					eid_tag = 0;
 				}
+				break;
+			}
+			case VK_NOT_READY:
+				break;
+			default:
+				vk::die_with_error(status);
+				break;
 			}
 
 			return !is_pending;
@@ -117,6 +126,11 @@ namespace vk
 			}
 
 			const auto ret = vk::wait_for_fence(m_submit_fence, timeout);
+			if (ret != VK_SUCCESS && ret != VK_TIMEOUT)
+			{
+				vk::die_with_error(ret);
+				return ret;
+			}
 
 			lock.upgrade();
 

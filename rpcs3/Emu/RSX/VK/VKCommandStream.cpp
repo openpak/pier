@@ -42,8 +42,9 @@ namespace vk
 			.pSignalSemaphores = submit_info.signal_semaphores.data()
 		};
 
-		vkQueueSubmit(submit_info.queue, 1, &info, submit_info.pfence->handle);
+		const auto status = vkQueueSubmit(submit_info.queue, 1, &info, submit_info.pfence->handle);
 		release_global_submit_lock();
+		CHECK_RESULT(status);
 
 		// Signal fence
 		submit_info.pfence->signal_flushed();
