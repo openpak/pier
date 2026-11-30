@@ -112,18 +112,24 @@ Games and the firmware's own NP signaling already run as firmware code in Pier
 (libsysutil_np and librudp are loaded from the console's flash), so the only
 emulated layer is the kernel's P2P socket.
 
-- `sys_net/udpp2p.h`, `sys_net/lv2_socket_p2p.cpp`, `sys_net/nt_p2p_port.*`.
-  DGRAM_P2P datagrams use the console kernel's framing instead of RPCS3's own:
-  `0xff`, `0x80 | kind` (plus `0x40` when both virtual ports are below 0x100),
-  the source virtual port, then the destination virtual port (one byte each in
-  the compact form, otherwise big-endian 16-bit), then the payload. Kind 3 is
-  plain data. Kinds 4 to 6 (keyed peers) and 7 to 10 (unreachable replies) are
-  recognised and dropped with a warning. RPCS3's own framing is still accepted
-  for its stream sockets. The firmware's signaling socket is port 3658,
-  virtual port 0xfffe.
-- `sys_net.cpp`. The P2P ioctls that set the alias port and add or remove a
-  keyed peer are logged (peer address only, never the key); they are not
-  implemented.
+- `sys_net/udpp2p.h`, `sys_net/lv2_socket_p2p.*`, `sys_net/nt_p2p_port.*`,
+  `sys_net/network_context.h`. DGRAM_P2P datagrams use the console kernel's
+  framing instead of RPCS3's own: `0xff`, `0x80 | kind` (plus `0x40` when both
+  virtual ports are below 0x100), the source virtual port, then the destination
+  virtual port (one byte each in the compact form, otherwise big-endian 16-bit),
+  then the payload. Kind 3 is plain data. Kinds 4 to 6 (keyed peers) and 7 to 10
+  (unreachable replies) are recognised and dropped with a warning. RPCS3's own
+  framing is still accepted for its stream sockets. The firmware's signaling
+  socket is port 3658, virtual port 0xfffe. DGRAM_P2P sockets also implement
+  `MSG_PEEK`, `SO_RCVTIMEO`/`SO_SNDTIMEO`, `connect`/`getpeername`, `sendmsg`
+  and implicit bind on `sendto`, and the native game child relay accepts local
+  bind addresses as well as loopback.
+- `sys_net.cpp`. The group-`P` UDPP2P ioctls (alias port get/set, global key
+  get/set, refcounted keyed peer add/remove, flush and test parameters) maintain
+  per-console state (peer address only is logged, never raw keys); keyed kinds
+  4 to 6 remain unimplemented on the wire.
+- `Emu/System.cpp`. Native game children force LLE for `librudp.sprx` and
+  `libnet.sprx` alongside `libsysutil*`/`libnetctl.sprx`.
 
 ### Tests, build and docs
 

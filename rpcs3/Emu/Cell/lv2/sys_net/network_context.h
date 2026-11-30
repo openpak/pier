@@ -33,6 +33,7 @@ struct p2p_thread : base_network_thread
 	shared_mutex list_p2p_ports_mutex;
 	std::map<u16, nt_p2p_port> list_p2p_ports;
 	atomic_t<u32> num_p2p_ports = 0;
+	udpp2p::ioctl_state udpp2p_state;
 
 	static constexpr auto thread_name = "Network P2P Thread";
 

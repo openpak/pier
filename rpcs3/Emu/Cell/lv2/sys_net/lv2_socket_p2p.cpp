@@ -61,6 +61,16 @@ void lv2_socket_p2p::handle_new_data(sys_net_sockaddr_in_p2p p2p_addr, std::vect
 {
 	std::lock_guard lock(mutex);
 
+	if (peer_addr)
+	{
+		if ((peer_addr->sin_addr && peer_addr->sin_addr != p2p_addr.sin_addr) ||
+			(peer_addr->sin_port && peer_addr->sin_port != p2p_addr.sin_port) ||
+			(peer_addr->sin_vport && peer_addr->sin_vport != p2p_addr.sin_vport))
+		{
+			return;
+		}
+	}
+
 	const usz packet_cost = get_packet_cost(p2p_data.size());
 	const usz receive_buffer_size = static_cast<usz>(so_rcvbuf);
 
@@ -102,21 +112,65 @@ std::tuple<bool, s32, shared_ptr<lv2_socket>, sys_net_sockaddr> lv2_socket_p2p::
 	return {};
 }
 
-std::optional<s32> lv2_socket_p2p::connect([[maybe_unused]] const sys_net_sockaddr& addr)
+std::optional<s32> lv2_socket_p2p::connect(const sys_net_sockaddr& addr)
 {
-	sys_net.fatal("[P2P] connect() called on a P2P socket");
-	return {};
+	if (addr.sa_family == SYS_NET_AF_UNSPEC)
+	{
+		std::lock_guard lock(mutex);
+		peer_addr.reset();
+		return {CELL_OK};
+	}
+
+	if (addr.sa_family != SYS_NET_AF_INET)
+	{
+		return {-SYS_NET_EAFNOSUPPORT};
+	}
+
+	bool needs_bind = false;
+	{
+		std::lock_guard lock(mutex);
+		needs_bind = !native_socket;
+	}
+
+	if (needs_bind)
+	{
+		sys_net_sockaddr default_addr{};
+		auto* p2p = reinterpret_cast<sys_net_sockaddr_in_p2p*>(&default_addr);
+		p2p->sin_len    = sizeof(sys_net_sockaddr_in);
+		p2p->sin_family = SYS_NET_AF_INET;
+		p2p->sin_port   = SCE_NP_PORT;
+		if (const s32 res = bind(default_addr); res != CELL_OK)
+		{
+			return {res};
+		}
+	}
+
+	std::lock_guard lock(mutex);
+	sys_net_sockaddr_in_p2p p2p_peer{};
+	std::memcpy(&p2p_peer, &addr, sizeof(p2p_peer));
+	p2p_peer.sin_len    = sizeof(sys_net_sockaddr_in);
+	p2p_peer.sin_family = SYS_NET_AF_INET;
+	peer_addr           = p2p_peer;
+	return {CELL_OK};
 }
 
 s32 lv2_socket_p2p::connect_followup()
 {
-	sys_net.fatal("[P2P] connect_followup() called on a P2P socket");
-	return {};
+	return CELL_OK;
 }
 
 std::pair<s32, sys_net_sockaddr> lv2_socket_p2p::getpeername()
 {
-	return {-SYS_NET_ENOTCONN, {}};
+	std::lock_guard lock(mutex);
+
+	if (!peer_addr)
+	{
+		return {-SYS_NET_ENOTCONN, {}};
+	}
+
+	sys_net_sockaddr sn_addr{};
+	std::memcpy(&sn_addr, &*peer_addr, sizeof(sn_addr));
+	return {CELL_OK, sn_addr};
 }
 
 s32 lv2_socket_p2p::listen([[maybe_unused]] s32 backlog)
@@ -237,6 +291,15 @@ std::tuple<s32, lv2_socket::sockopt_data, u32> lv2_socket_p2p::getsockopt(s32 le
 		case SYS_NET_SO_NBIO: return create_return_value(so_nbio);
 		case SYS_NET_SO_BROADCAST: return create_return_value(so_broadcast);
 		case SYS_NET_SO_ERROR: return create_return_value(std::exchange(so_error, 0));
+		case SYS_NET_SO_SNDTIMEO:
+		case SYS_NET_SO_RCVTIMEO:
+		{
+			const u64 timeo = optname == SYS_NET_SO_SNDTIMEO ? so_sendtimeo : so_rcvtimeo;
+			sockopt_data out_val{};
+			out_val.timeo.tv_sec  = static_cast<s64>(timeo / 1000000);
+			out_val.timeo.tv_usec = static_cast<s64>(timeo % 1000000);
+			return {CELL_OK, out_val, sizeof(sys_net_timeval)};
+		}
 		default: break;
 		}
 	}
@@ -257,7 +320,12 @@ s32 lv2_socket_p2p::setsockopt(s32 level, s32 optname, const std::vector<u8>& op
 {
 	std::lock_guard lock(mutex);
 
-	int native_int = *reinterpret_cast<const be_t<s32>*>(optval.data());
+	const auto read_int = [&]() -> std::optional<int>
+	{
+		if (optval.size() < sizeof(s32))
+			return std::nullopt;
+		return static_cast<int>(*reinterpret_cast<const be_t<s32>*>(optval.data()));
+	};
 
 	if (level == SYS_NET_SOL_SOCKET)
 	{
@@ -266,16 +334,67 @@ s32 lv2_socket_p2p::setsockopt(s32 level, s32 optname, const std::vector<u8>& op
 		case SYS_NET_SO_TYPE: return -SYS_NET_ENOPROTOOPT;
 		case SYS_NET_SO_RCVBUF:
 		{
-			if (s32 ret = lv2_socket::validate_so_rcvbuf(native_int); ret != CELL_OK)
+			const auto native_int = read_int();
+			if (!native_int)
+				return -SYS_NET_EINVAL;
+			if (s32 ret = lv2_socket::validate_so_rcvbuf(*native_int); ret != CELL_OK)
 			{
 				return ret;
 			}
 
-			so_rcvbuf = native_int;
+			so_rcvbuf = *native_int;
 			return CELL_OK;
 		}
-		case SYS_NET_SO_NBIO: so_nbio = native_int; return CELL_OK;
-		case SYS_NET_SO_BROADCAST: so_broadcast = native_int; return CELL_OK;
+		case SYS_NET_SO_NBIO:
+		{
+			const auto native_int = read_int();
+			if (!native_int)
+				return -SYS_NET_EINVAL;
+			so_nbio = *native_int;
+			return CELL_OK;
+		}
+		case SYS_NET_SO_BROADCAST:
+		{
+			const auto native_int = read_int();
+			if (!native_int)
+				return -SYS_NET_EINVAL;
+			so_broadcast = *native_int;
+			return CELL_OK;
+		}
+		case SYS_NET_SO_SNDTIMEO:
+		case SYS_NET_SO_RCVTIMEO:
+		{
+			if (optval.size() < sizeof(sys_net_timeval))
+				return -SYS_NET_EINVAL;
+
+			s64 tv_sec  = reinterpret_cast<const sys_net_timeval*>(optval.data())->tv_sec;
+			s64 tv_usec = reinterpret_cast<const sys_net_timeval*>(optval.data())->tv_usec;
+			if (tv_usec < 0 || tv_usec >= 1000000)
+			{
+				tv_sec += tv_usec / 1000000;
+				tv_usec %= 1000000;
+				if (tv_usec < 0)
+				{
+					tv_usec += 1000000;
+					tv_sec--;
+				}
+			}
+			if (tv_sec < 0)
+				tv_sec = tv_usec = 0;
+			tv_sec = std::min<s64>(tv_sec, 0x7fffffff);
+			(optname == SYS_NET_SO_SNDTIMEO ? so_sendtimeo : so_rcvtimeo) = static_cast<u64>(tv_usec + tv_sec * 1000000);
+			return CELL_OK;
+		}
+		case SYS_NET_SO_USECRYPTO:
+		case SYS_NET_SO_USESIGNATURE:
+		{
+			if (const auto native_int = read_int(); native_int && *native_int)
+			{
+				sys_net.warning("[UDPP2P] setsockopt(s=%d, %s=%d): keyed UDPP2P kinds 4-6 are not implemented",
+					lv2_id, optname == SYS_NET_SO_USECRYPTO ? "SO_USECRYPTO" : "SO_USESIGNATURE", *native_int);
+			}
+			break;
+		}
 		default: break;
 		}
 	}
@@ -318,8 +437,11 @@ std::optional<std::tuple<s32, std::vector<u8>, sys_net_sockaddr>> lv2_socket_p2p
 	sys_net_sockaddr sn_addr;
 	memcpy(&sn_addr, &p2p_data.first, sizeof(sn_addr));
 
-	data_size -= get_packet_cost(p2p_data.second.size());
-	data.pop();
+	if (!(flags & SYS_NET_MSG_PEEK))
+	{
+		data_size -= get_packet_cost(p2p_data.second.size());
+		data.pop();
+	}
 
 	return {{native_result, res_buf, sn_addr}};
 }
@@ -331,11 +453,44 @@ std::optional<s32> lv2_socket_p2p::sendto(s32 flags, const std::vector<u8>& buf,
 	if (is_lock)
 	{
 		lock.lock();
+		if (!native_socket)
+		{
+			lock.unlock();
+			sys_net_sockaddr default_addr{};
+			auto* p2p       = reinterpret_cast<sys_net_sockaddr_in_p2p*>(&default_addr);
+			p2p->sin_len    = sizeof(sys_net_sockaddr_in);
+			p2p->sin_family = SYS_NET_AF_INET;
+			p2p->sin_port   = SCE_NP_PORT;
+			if (const s32 res = bind(default_addr); res != CELL_OK)
+			{
+				return {res};
+			}
+			lock.lock();
+		}
 	}
 
-	ensure(opt_sn_addr);
-	ensure(native_socket); // ensures it has been bound
-	ensure(buf.size() <= static_cast<usz>(65535 - VPORT_P2P_HEADER_SIZE)); // catch games using full payload for future fragmentation implementation if necessary
+	if (!opt_sn_addr)
+	{
+		if (!peer_addr)
+		{
+			return {-SYS_NET_EDESTADDRREQ};
+		}
+
+		sys_net_sockaddr connected_addr{};
+		std::memcpy(&connected_addr, &*peer_addr, sizeof(connected_addr));
+		opt_sn_addr = connected_addr;
+	}
+
+	if (!native_socket)
+	{
+		return {-SYS_NET_EINVAL};
+	}
+
+	if (buf.size() > static_cast<usz>(65535 - VPORT_P2P_HEADER_SIZE))
+	{
+		return {-SYS_NET_EMSGSIZE};
+	}
+
 	const u16 p2p_port  = reinterpret_cast<const sys_net_sockaddr_in*>(&*opt_sn_addr)->sin_port;
 	const u16 p2p_vport = reinterpret_cast<const sys_net_sockaddr_in_p2p*>(&*opt_sn_addr)->sin_vport;
 
@@ -378,10 +533,69 @@ std::optional<s32> lv2_socket_p2p::sendto(s32 flags, const std::vector<u8>& buf,
 	return std::nullopt;
 }
 
-std::optional<s32> lv2_socket_p2p::sendmsg([[maybe_unused]] s32 flags, [[maybe_unused]] const sys_net_msghdr& msg, [[maybe_unused]] bool is_lock)
+std::optional<s32> lv2_socket_p2p::sendmsg(s32 flags, const sys_net_msghdr& msg, bool is_lock)
 {
-	sys_net.todo("lv2_socket_p2p::sendmsg");
-	return {};
+	if (msg.msg_iovlen < 0)
+	{
+		return {-SYS_NET_EINVAL};
+	}
+
+	std::optional<sys_net_sockaddr> opt_addr;
+	if (msg.msg_name)
+	{
+		if (msg.msg_namelen < sizeof(sys_net_sockaddr))
+		{
+			return {-SYS_NET_EINVAL};
+		}
+		if (!vm::check_addr(msg.msg_name.addr(), vm::page_readable, sizeof(sys_net_sockaddr)))
+		{
+			return {-SYS_NET_EFAULT};
+		}
+		sys_net_sockaddr sn_addr{};
+		std::memcpy(&sn_addr, vm::_ptr<const void>(msg.msg_name.addr()), sizeof(sn_addr));
+		if (sn_addr.sa_family != SYS_NET_AF_INET)
+		{
+			return {-SYS_NET_EAFNOSUPPORT};
+		}
+		opt_addr = sn_addr;
+	}
+
+	std::vector<u8> buf;
+	if (msg.msg_iovlen > 0)
+	{
+		if (!msg.msg_iov || !vm::check_addr(msg.msg_iov.addr(), vm::page_readable, static_cast<u32>(msg.msg_iovlen) * sizeof(sys_net_iovec)))
+		{
+			return {-SYS_NET_EFAULT};
+		}
+
+		const auto* iov = vm::_ptr<const sys_net_iovec>(msg.msg_iov.addr());
+		usz total = 0;
+		for (s32 i = 0; i < msg.msg_iovlen; ++i)
+		{
+			const u32 seg_len = iov[i].iov_len;
+			if (seg_len > static_cast<usz>(65535 - VPORT_P2P_HEADER_SIZE) - total)
+			{
+				return {-SYS_NET_EMSGSIZE};
+			}
+			total += seg_len;
+		}
+
+		buf.reserve(total);
+		for (s32 i = 0; i < msg.msg_iovlen; ++i)
+		{
+			const u32 seg_len = iov[i].iov_len;
+			if (!seg_len)
+				continue;
+			if (!iov[i].iov_base || !vm::check_addr(iov[i].iov_base.addr(), vm::page_readable, seg_len))
+			{
+				return {-SYS_NET_EFAULT};
+			}
+			const auto* seg = vm::_ptr<const u8>(iov[i].iov_base.addr());
+			buf.insert(buf.end(), seg, seg + seg_len);
+		}
+	}
+
+	return sendto(flags, buf, opt_addr, is_lock);
 }
 
 void lv2_socket_p2p::close()
