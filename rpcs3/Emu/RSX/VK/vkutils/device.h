@@ -104,6 +104,7 @@ namespace vk
 			bool texture_compression_bc = false;
 			bool portability = false;
 			bool provoking_vertex_last = false;
+			bool shader_uniform_buffer_unsized_array = false;
 		} optional_features_support;
 
 		friend class render_device;
