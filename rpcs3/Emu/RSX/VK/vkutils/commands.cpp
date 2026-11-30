@@ -81,7 +81,10 @@ namespace vk
 	{
 		m_bound_pipelines[0] = VK_NULL_HANDLE;
 		m_bound_pipelines[1] = VK_NULL_HANDLE;
-		m_bound_descriptor_sets[0] = VK_NULL_HANDLE;
+		m_bound_pipeline_layouts[0] = VK_NULL_HANDLE;
+		m_bound_pipeline_layouts[1] = VK_NULL_HANDLE;
+		m_bound_descriptor_sets[0] = { VK_NULL_HANDLE, VK_NULL_HANDLE };
+		m_bound_descriptor_sets[1] = { VK_NULL_HANDLE, VK_NULL_HANDLE };
 	}
 
 	void command_buffer::begin()
@@ -166,15 +169,25 @@ namespace vk
 		VkPipelineLayout pipe_layout) const
 	{
 		const u32 num_sets = ::size32(sets);
-		ensure(num_sets <= 2);
+		ensure(is_open && num_sets <= 2 && bind_point <= VK_PIPELINE_BIND_POINT_COMPUTE);
+
+		const int bp = static_cast<int>(bind_point);
+		auto& cached_sets = m_bound_descriptor_sets[bp];
+		auto& cached_layout = m_bound_pipeline_layouts[bp];
 
 		if (dynamic_offsets.empty() &&
-			!memcmp(sets.data(), m_bound_descriptor_sets.data(), sets.size_bytes()))
+			cached_layout == pipe_layout &&
+			!memcmp(sets.data(), cached_sets.data(), sets.size_bytes()))
 		{
 			return;
 		}
 
-		std::memcpy(m_bound_descriptor_sets.data(), sets.data(), sets.size_bytes());
+		cached_layout = pipe_layout;
+		std::memcpy(cached_sets.data(), sets.data(), sets.size_bytes());
+		for (u32 i = num_sets; i < cached_sets.size(); ++i)
+		{
+			cached_sets[i] = VK_NULL_HANDLE;
+		}
 		vkCmdBindDescriptorSets(commands, bind_point, pipe_layout, 0, num_sets, sets.data(), ::size32(dynamic_offsets), dynamic_offsets.data());
 	}
 
@@ -184,14 +197,24 @@ namespace vk
 		VkPipelineLayout pipe_layout) const
 	{
 		const u32 num_sets = ::size32(sets);
-		ensure(is_open && num_sets <= 2);
+		ensure(is_open && num_sets <= 2 && bind_point <= VK_PIPELINE_BIND_POINT_COMPUTE);
 
-		if (!memcmp(sets.data(), m_bound_descriptor_sets.data(), sets.size_bytes()))
+		const int bp = static_cast<int>(bind_point);
+		auto& cached_sets = m_bound_descriptor_sets[bp];
+		auto& cached_layout = m_bound_pipeline_layouts[bp];
+
+		if (cached_layout == pipe_layout &&
+			!memcmp(sets.data(), cached_sets.data(), sets.size_bytes()))
 		{
 			return;
 		}
 
-		std::memcpy(m_bound_descriptor_sets.data(), sets.data(), sets.size_bytes());
+		cached_layout = pipe_layout;
+		std::memcpy(cached_sets.data(), sets.data(), sets.size_bytes());
+		for (u32 i = num_sets; i < cached_sets.size(); ++i)
+		{
+			cached_sets[i] = VK_NULL_HANDLE;
+		}
 		vkCmdBindDescriptorSets(commands, bind_point, pipe_layout, 0, num_sets, sets.data(), 0, nullptr);
 	}
 }

@@ -71,9 +71,10 @@ namespace vk
 		command_pool* pool = nullptr;
 		VkCommandBuffer commands = nullptr;
 
-		// State cache
-		mutable std::array<VkDescriptorSet, 2> m_bound_descriptor_sets {{ VK_NULL_HANDLE }};
-		mutable std::array<VkPipeline, 2> m_bound_pipelines{{ VK_NULL_HANDLE }};
+		// State cache (indexed by VkPipelineBindPoint: 0 = graphics, 1 = compute)
+		mutable std::array<std::array<VkDescriptorSet, 2>, 2> m_bound_descriptor_sets {};
+		mutable std::array<VkPipelineLayout, 2> m_bound_pipeline_layouts {{ VK_NULL_HANDLE, VK_NULL_HANDLE }};
+		mutable std::array<VkPipeline, 2> m_bound_pipelines{{ VK_NULL_HANDLE, VK_NULL_HANDLE }};
 
 		void clear_state_cache();
 

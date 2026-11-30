@@ -566,7 +566,12 @@ namespace vk
 
 		if (timeout)
 		{
-			return vkWaitForFences(*g_render_device, 1, &pFence->handle, VK_FALSE, timeout * 1000ull);
+			const auto status = vkWaitForFences(*g_render_device, 1, &pFence->handle, VK_FALSE, timeout * 1000ull);
+			if (status != VK_SUCCESS && status != VK_TIMEOUT)
+			{
+				die_with_error(status);
+			}
+			return status;
 		}
 		else
 		{

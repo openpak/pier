@@ -132,6 +132,7 @@ namespace vk
 		optional_features_support.external_memory_host     = device_extensions.is_supported(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
 		optional_features_support.synchronization_2        = device_extensions.is_supported(VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME);
 		optional_features_support.unrestricted_depth_range = device_extensions.is_supported(VK_EXT_DEPTH_RANGE_UNRESTRICTED_EXTENSION_NAME);
+		optional_features_support.shader_uniform_buffer_unsized_array = device_extensions.is_supported(VK_EXT_SHADER_UNIFORM_BUFFER_UNSIZED_ARRAY_EXTENSION_NAME);
 #ifdef __APPLE__
 		optional_features_support.portability              = device_extensions.is_supported(VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME);
 #endif
@@ -150,13 +151,15 @@ namespace vk
 		optional_features_support.texture_compression_bc = features.textureCompressionBC
 				|| get_driver_vendor() == driver_vendor::V3DV || get_driver_vendor() == driver_vendor::PANVK;
 
-		// Texel buffer UAB is reported to the trigger for some driver crashes on older NV cards
+		// Update-after-bind descriptor pools/bindings trigger NVIDIA driver crashes (Xid 31 / VA 0 reads)
+		// on Kepler..Pascal cards. UBO UAB is already unsupported on these GPUs (forcing synchronous
+		// graphics descriptor flushes anyway), so disable UAB completely for them.
 		if (get_driver_vendor() == driver_vendor::NVIDIA &&
 			get_chip_class() >= chip_class::NV_kepler &&
 			get_chip_class() <= chip_class::NV_pascal)
 		{
-			// UBOs are unsupported on these cards anyway, disable texel buffers as well
-			descriptor_indexing_support.update_after_bind_mask &= ~(1ull << VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER);
+			rsx_log.notice("Disabling descriptor update-after-bind on legacy NVIDIA GPU (%s).", get_name());
+			descriptor_indexing_support.update_after_bind_mask = 0;
 		}
 	}
 
@@ -603,6 +606,11 @@ namespace vk
 		{
 			requested_extensions.push_back(VK_EXT_PROVOKING_VERTEX_EXTENSION_NAME);
 		}
+
+		if (pgpu->optional_features_support.shader_uniform_buffer_unsized_array)
+		{
+			requested_extensions.push_back(VK_EXT_SHADER_UNIFORM_BUFFER_UNSIZED_ARRAY_EXTENSION_NAME);
+		}
 		
 #ifdef __APPLE__
 		if (pgpu->optional_features_support.portability)
@@ -775,12 +783,14 @@ namespace vk
 			rsx_log.notice("GPU/driver lacks support for float16 data types. All float16_t arithmetic will be emulated with float32_t.");
 		}
 
-		// FIXME: Fall back to something. Idk how that would even work though, this really is a hard requirement
 		VkPhysicalDeviceShaderUniformBufferUnsizedArrayFeaturesEXT ubo_unsized_array_feature{};
-		ubo_unsized_array_feature.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_UNIFORM_BUFFER_UNSIZED_ARRAY_FEATURES_EXT;
-		ubo_unsized_array_feature.shaderUniformBufferUnsizedArray = VK_TRUE;
-		ubo_unsized_array_feature.pNext = const_cast<void*>(device.pNext);
-		device.pNext = &ubo_unsized_array_feature;
+		if (pgpu->optional_features_support.shader_uniform_buffer_unsized_array)
+		{
+			ubo_unsized_array_feature.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_UNIFORM_BUFFER_UNSIZED_ARRAY_FEATURES_EXT;
+			ubo_unsized_array_feature.shaderUniformBufferUnsizedArray = VK_TRUE;
+			ubo_unsized_array_feature.pNext = const_cast<void*>(device.pNext);
+			device.pNext = &ubo_unsized_array_feature;
+		}
 
 		VkPhysicalDeviceCustomBorderColorFeaturesEXT custom_border_color_features{};
 		if (pgpu->custom_border_color_support)

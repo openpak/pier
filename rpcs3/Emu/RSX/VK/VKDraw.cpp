@@ -670,7 +670,7 @@ bool VKGSRender::bind_texture_env()
 		if (m_fs_binding_table->ftex_location[i] == umax)
 		{
 			// Corrupt shader table
-			break;
+			continue;
 		}
 
 		vk::image_view* view = nullptr;
@@ -749,7 +749,7 @@ bool VKGSRender::bind_texture_env()
 		if (m_vs_binding_table->vtex_location[i] == umax)
 		{
 			// Corrupt shader
-			break;
+			continue;
 		}
 
 		if (!rsx::method_registers.vertex_textures[i].enabled())
@@ -1086,12 +1086,9 @@ void VKGSRender::emit_geometry(u32 sub_index)
 
 	VkDescriptorBufferViewEx persistent_buffer = m_persistent_attribute_storage ? *m_persistent_attribute_storage : *null_buffer_view;
 	VkDescriptorBufferViewEx volatile_buffer = m_volatile_attribute_storage ? *m_volatile_attribute_storage : *null_buffer_view;
-	bool update_descriptors = false;
 
 	if (m_current_draw.subdraw_id == 0)
 	{
-		update_descriptors = true;
-
 		// Allocate stream layout memory for this batch
 		const u64 alloc_size = rsx::method_registers.current_draw_clause.pass_count() * 168;
 		m_vertex_layout_dynamic_offset = m_vertex_layout_ring_info.alloc<8>(alloc_size);
@@ -1100,11 +1097,9 @@ void VKGSRender::emit_geometry(u32 sub_index)
 	// Update vertex fetch parameters
 	update_vertex_env(sub_index, upload_info);
 
-	if (update_descriptors)
-	{
-		m_program->bind_uniform(persistent_buffer, vk::glsl::binding_set_index_vertex, m_vs_binding_table->vertex_buffers_location);
-		m_program->bind_uniform(volatile_buffer, vk::glsl::binding_set_index_vertex, m_vs_binding_table->vertex_buffers_location + 1);
-	}
+	// Always bind attribute views (bind_uniform short-circuits when unchanged, and subdraw uploads can recreate views)
+	m_program->bind_uniform(persistent_buffer, vk::glsl::binding_set_index_vertex, m_vs_binding_table->vertex_buffers_location);
+	m_program->bind_uniform(volatile_buffer, vk::glsl::binding_set_index_vertex, m_vs_binding_table->vertex_buffers_location + 1);
 
 	bool reload_state = (!m_current_draw.subdraw_id++);
 	vk::renderpass_op(*m_current_command_buffer, [&](const vk::command_buffer& cmd, VkRenderPass pass, VkFramebuffer fbo)
