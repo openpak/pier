@@ -23,9 +23,7 @@ namespace
 		if (addr.ss_family != AF_INET)
 			return false;
 		const u32 ip = reinterpret_cast<const ::sockaddr_in&>(addr).sin_addr.s_addr;
-		if ((std::bit_cast<be_t<u32>>(ip) >> 24) == 127)
-			return true;
-		return local_bind_ip != 0 && ip == local_bind_ip;
+		return udpp2p::is_local_relay_ipv4(ip, local_bind_ip);
 	}
 } // namespace
 
@@ -99,6 +97,7 @@ nt_p2p_port::nt_p2p_port(u16 port)
 	int ret_bind = 0;
 	const u16 be_port = std::bit_cast<u16, be_t<u16>>(port);
 	auto& nph = g_fxo->get<named_thread<np::np_handler>>();
+	bind_ip = nph.get_bind_ip();
 
 	if (is_ipv6)
 	{
@@ -113,7 +112,6 @@ nt_p2p_port::nt_p2p_port(u16 port)
 	else
 	{
 		::sockaddr_in p2p_ipv4_addr{.sin_family = AF_INET, .sin_port = be_port};
-		bind_ip = nph.get_bind_ip();
 		p2p_ipv4_addr.sin_addr.s_addr = bind_ip;
 
 		if (ret_bind = ::bind(p2p_socket, reinterpret_cast<const sockaddr*>(&p2p_ipv4_addr), sizeof(p2p_ipv4_addr)); ret_bind == -1 && bind_ip)

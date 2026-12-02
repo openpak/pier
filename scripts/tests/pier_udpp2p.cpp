@@ -55,6 +55,42 @@ int main()
 	check(!udpp2p::relay_parse(small.data(), small.size()));
 	check(!udpp2p::relay_parse(hello.data(), udpp2p::relay_header_size - 1));
 
+	// Relay source validation: accept 127.0.0.0/8 and configured local bind_ip, reject foreign peers.
+	auto ipv4_be = [](std::uint8_t a, std::uint8_t b, std::uint8_t c, std::uint8_t d) -> std::uint32_t {
+		const std::uint8_t raw[4] = {a, b, c, d};
+		std::uint32_t v = 0;
+		std::memcpy(&v, raw, 4);
+		return v;
+	};
+	const std::uint32_t local_bind = ipv4_be(10, 87, 0, 2);
+	const std::uint32_t remote_ps3 = ipv4_be(10, 87, 0, 11);
+	check(udpp2p::is_local_relay_ipv4(ipv4_be(127, 0, 0, 1), 0));
+	check(udpp2p::is_local_relay_ipv4(ipv4_be(127, 1, 2, 3), local_bind));
+	check(udpp2p::is_local_relay_ipv4(local_bind, local_bind));
+	check(!udpp2p::is_local_relay_ipv4(local_bind, 0));
+	check(!udpp2p::is_local_relay_ipv4(remote_ps3, local_bind));
+	check(!udpp2p::is_local_relay_ipv4(remote_ps3, 0));
+
+	// Simultaneous-open signaling probe (0x58 bytes on vport 0xfffe) + Terraria RUDP SYN (vport 1 -> 1) via child relay.
+	std::array<std::uint8_t, 0x58> sig_probe{};
+	sig_probe[0] = 1; // type-1 probe request
+	auto sig_wire = udpp2p::frame(0xfffe, 0xfffe, sig_probe.data(), sig_probe.size());
+	check(sig_wire.size() == 6 + 0x58);
+	check(sig_wire[0] == 0xff && sig_wire[1] == 0x83 && sig_wire[2] == 0xff && sig_wire[3] == 0xfe && sig_wire[4] == 0xff && sig_wire[5] == 0xfe);
+	auto sig_hdr = udpp2p::parse(sig_wire.data(), sig_wire.size());
+	check(sig_hdr && sig_hdr->kind == udpp2p::kind_plain && sig_hdr->src_vport == 0xfffe && sig_hdr->dst_vport == 0xfffe && sig_hdr->size == 6);
+
+	const std::uint8_t rudp_syn[] = {0x80, 0x14, 0x00, 0x01, 0x80, 0x30, 0x3d, 0x4c, 0x02, 0x01, 0x01, 0x00, 0x01, 0x00, 0xf8, 0xba, 0x92, 0xb1, 0x05, 0x82};
+	auto rudp_wire = udpp2p::frame(1, 1, rudp_syn, sizeof(rudp_syn));
+	check(rudp_wire.size() == 4 + sizeof(rudp_syn));
+	check(rudp_wire[0] == 0xff && rudp_wire[1] == 0xc3 && rudp_wire[2] == 0x01 && rudp_wire[3] == 0x01);
+	auto child_relayed = udpp2p::relay_wrap(remote_ps3, port_be, rudp_wire.data(), rudp_wire.size());
+	auto child_rh = udpp2p::relay_parse(child_relayed.data(), child_relayed.size());
+	check(child_rh && child_rh->ip_be == remote_ps3 && child_rh->port_be == port_be);
+	auto child_hdr = udpp2p::parse(child_relayed.data() + udpp2p::relay_header_size, child_relayed.size() - udpp2p::relay_header_size);
+	check(child_hdr && child_hdr->kind == udpp2p::kind_plain && child_hdr->src_vport == 1 && child_hdr->dst_vport == 1 && child_hdr->size == 4);
+	check(std::memcmp(child_relayed.data() + udpp2p::relay_header_size + child_hdr->size, rudp_syn, sizeof(rudp_syn)) == 0);
+
 	// lv2 UDPP2P ioctl state (alias port, global key, refcounted peers, test params, flush).
 	udpp2p::ioctl_state state;
 	check(state.get_alias_port() == 0);

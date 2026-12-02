@@ -60,6 +60,16 @@ namespace udpp2p
 		return out;
 	}
 
+	// True when a PIRL relay datagram arrives from loopback (127.0.0.0/8) or the configured local bind IP.
+	inline bool is_local_relay_ipv4(std::uint32_t ip_be, std::uint32_t local_bind_ip_be)
+	{
+		std::uint8_t first_octet = 0;
+		std::memcpy(&first_octet, &ip_be, 1);
+		if (first_octet == 127)
+			return true;
+		return local_bind_ip_be != 0 && ip_be == local_bind_ip_be;
+	}
+
 	struct header
 	{
 		std::uint8_t kind;
